@@ -9,7 +9,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(204); exit; }
 
 require_once __DIR__ . '/../helpers/response.php';
 require_once __DIR__ . '/../middleware/auth.php';
-foreach (['Auth', 'Product', 'Master', 'Party', 'Purchase', 'Sale', 'Stock', 'Report', 'User', 'Settings'] as $c) {
+foreach (['Auth', 'Product', 'Master', 'Party', 'Purchase', 'Quotation', 'Sale', 'Stock', 'Report', 'User', 'Settings'] as $c) {
     require_once __DIR__ . "/../controllers/{$c}Controller.php";
 }
 
@@ -51,6 +51,7 @@ switch ($resource) {
 
     case 'categories':
     case 'units':
+    case 'brands':
     case 'counters':
         if ($method === 'GET') MasterController::index($resource);
         $allow($canWrite);
@@ -93,13 +94,29 @@ switch ($resource) {
         fail('Method not allowed', 405);
         break;
 
+    case 'quotations':
+        if ($method === 'GET') { $id ? QuotationController::show($id) : QuotationController::index(); }
+        // Who may write depends on the quotation's type; the controller checks it.
+        if ($method === 'POST' && !$id)                         QuotationController::store($user);
+        if ($method === 'PUT' && $id)                           QuotationController::update($id, $user);
+        if ($method === 'POST' && $id && $action === 'cancel')  QuotationController::cancel($id, $user);
+        if ($method === 'POST' && $id && $action === 'convert') QuotationController::convert($id, $user);
+        fail('Method not allowed', 405);
+        break;
+
     case 'sales':
         if ($method === 'GET' && $action === 'next-number') SaleController::nextNumber();
         if ($method === 'GET') { $id ? SaleController::show($id) : SaleController::index(); }
         if ($method === 'POST' && !$id) SaleController::store($user); // any role can invoice
         $allow($canWrite);
         if ($method === 'POST' && $id && $action === 'cancel') SaleController::cancel($id, $user);
+        if ($method === 'POST' && $id && $action === 'returns') SaleController::createReturn($id, $user);
         fail('Method not allowed', 405);
+        break;
+
+    case 'returns':
+        if ($method !== 'GET') fail('Method not allowed', 405);
+        $id ? SaleController::showReturn($id) : SaleController::returns();
         break;
 
     case 'stock':
@@ -117,6 +134,8 @@ switch ($resource) {
         if ($action === 'stock')         ReportController::stock();
         if ($action === 'purchases')     ReportController::purchases();
         if ($action === 'sales')         ReportController::sales();
+        if ($action === 'returns')       ReportController::returns();
+        if ($action === 'payments')      ReportController::payments();
         if ($action === 'supplier-wise') ReportController::supplierWise();
         fail('Route not found', 404);
         break;

@@ -29,6 +29,11 @@ CREATE TABLE units (
   short_name VARCHAR(10) NOT NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE brands (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(80) NOT NULL UNIQUE
+) ENGINE=InnoDB;
+
 CREATE TABLE suppliers (
   id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(150) NOT NULL,
@@ -135,6 +140,7 @@ CREATE TABLE sales (
   sgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
   round_off DECIMAL(6,2) NOT NULL DEFAULT 0,
   total_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  exchange_credit DECIMAL(14,2) NOT NULL DEFAULT 0,  -- customer pays total_amount - exchange_credit
   status ENUM('completed','cancelled') NOT NULL DEFAULT 'completed',
   notes TEXT,
   created_by INT UNSIGNED,
@@ -151,12 +157,105 @@ CREATE TABLE sale_items (
   product_id INT UNSIGNED NOT NULL,
   qty DECIMAL(14,3) NOT NULL,
   mrp DECIMAL(12,2) NOT NULL DEFAULT 0,
-  rate DECIMAL(12,2) NOT NULL,  -- final price incl. GST
-  amount DECIMAL(14,2) NOT NULL,
+  rate DECIMAL(12,2) NOT NULL,  -- price incl. GST, before the line discount
+  discount_type ENUM('percent','amount') NOT NULL DEFAULT 'percent',
+  discount_value DECIMAL(12,2) NOT NULL DEFAULT 0,
+  discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  amount DECIMAL(14,2) NOT NULL,  -- qty x rate - discount_amount
   gst_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
   taxable_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
   gst_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
   FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
+  FOREIGN KEY (product_id) REFERENCES products(id)
+) ENGINE=InnoDB;
+
+-- How the bill was paid; may be split (cash + UPI ...). Adds up to total_amount - exchange_credit.
+-- Bills from before payment methods existed have no rows ("Payment not recorded").
+CREATE TABLE sale_payments (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  sale_id INT UNSIGNED NOT NULL,
+  mode ENUM('cash','upi','card','bank') NOT NULL,
+  amount DECIMAL(14,2) NOT NULL,
+  reference VARCHAR(60) NULL,  -- UPI transaction id, card last digits, bank ref
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
+  INDEX idx_payment_sale (sale_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE sale_returns (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  return_no VARCHAR(30) NOT NULL UNIQUE,
+  sale_id INT UNSIGNED NOT NULL,
+  return_date DATE NOT NULL,
+  type ENUM('refund','exchange') NOT NULL,
+  amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  exchange_sale_id INT UNSIGNED NULL,  -- the new bill an exchange credit was used on
+  notes TEXT,
+  created_by INT UNSIGNED,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (sale_id) REFERENCES sales(id),
+  FOREIGN KEY (exchange_sale_id) REFERENCES sales(id),
+  FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_return_date (return_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE sale_return_items (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  return_id INT UNSIGNED NOT NULL,
+  sale_item_id INT UNSIGNED NOT NULL,
+  product_id INT UNSIGNED NOT NULL,
+  qty DECIMAL(14,3) NOT NULL,
+  taxable_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  gst_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  FOREIGN KEY (return_id) REFERENCES sale_returns(id) ON DELETE CASCADE,
+  FOREIGN KEY (sale_item_id) REFERENCES sale_items(id),
+  FOREIGN KEY (product_id) REFERENCES products(id)
+) ENGINE=InnoDB;
+
+-- Quotations never change stock; only the purchase or bill made from them does.
+CREATE TABLE quotations (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  quote_no VARCHAR(30) NOT NULL UNIQUE,
+  type ENUM('supplier','customer') NOT NULL,
+  supplier_id INT UNSIGNED NULL,
+  customer_id INT UNSIGNED NULL,  -- NULL on a customer quotation = walk-in customer
+  quote_date DATE NOT NULL,
+  valid_until DATE NULL,
+  subtotal DECIMAL(14,2) NOT NULL DEFAULT 0,
+  discount_type ENUM('percent','amount') NOT NULL DEFAULT 'percent',
+  discount_value DECIMAL(14,2) NOT NULL DEFAULT 0,
+  discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  taxable_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  cgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  sgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  round_off DECIMAL(6,2) NOT NULL DEFAULT 0,
+  total_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  status ENUM('open','converted','cancelled') NOT NULL DEFAULT 'open',
+  converted_id INT UNSIGNED NULL,  -- the purchase (supplier) or sale (customer) made from it
+  notes TEXT,
+  created_by INT UNSIGNED,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (supplier_id) REFERENCES suppliers(id),
+  FOREIGN KEY (customer_id) REFERENCES customers(id),
+  FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_quote_list (type, quote_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE quotation_items (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  quotation_id INT UNSIGNED NOT NULL,
+  product_id INT UNSIGNED NOT NULL,
+  qty DECIMAL(14,3) NOT NULL,
+  mrp DECIMAL(12,2) NOT NULL DEFAULT 0,
+  rate DECIMAL(12,2) NOT NULL,
+  discount_type ENUM('percent','amount') NOT NULL DEFAULT 'percent',
+  discount_value DECIMAL(12,2) NOT NULL DEFAULT 0,
+  discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  amount DECIMAL(14,2) NOT NULL,
+  gst_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+  taxable_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  gst_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+  FOREIGN KEY (quotation_id) REFERENCES quotations(id) ON DELETE CASCADE,
   FOREIGN KEY (product_id) REFERENCES products(id)
 ) ENGINE=InnoDB;
 

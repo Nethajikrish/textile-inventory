@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import api from '../services/api';
 import { Badge, Button, ErrorBox, Field, Select, Table, Tabs, Td } from '../components/ui.jsx';
 import { downloadCsv, fmtDate, money, monthStart, qty, today } from '../utils/format';
+import { modeName } from '../components/Payments.jsx';
 
 // Each report: endpoint, which filters it takes, columns (key, label, type) and which columns get a total.
 const REPORTS = {
@@ -35,12 +36,41 @@ const REPORTS = {
     columns: [
       { key: 'invoice_no', label: 'Invoice no.' }, { key: 'sale_date', label: 'Date', type: 'date' },
       { key: 'customer', label: 'Customer' }, { key: 'gstin', label: 'GSTIN' },
-      { key: 'subtotal', label: 'Subtotal', type: 'money' }, { key: 'discount_amount', label: 'Discount', type: 'money' },
+      { key: 'item_discount', label: 'Item discount', type: 'money' },
+      { key: 'subtotal', label: 'Subtotal', type: 'money' }, { key: 'discount_amount', label: 'Bill discount', type: 'money' },
       { key: 'taxable_value', label: 'Taxable value', type: 'money' }, { key: 'cgst_amount', label: 'CGST', type: 'money' },
       { key: 'sgst_amount', label: 'SGST', type: 'money' }, { key: 'round_off', label: 'Round off', type: 'money' },
-      { key: 'total_amount', label: 'Net amount', type: 'money' },
+      { key: 'total_amount', label: 'Net amount', type: 'money' }, { key: 'returned_amount', label: 'Returned', type: 'money' },
     ],
-    totals: ['subtotal', 'discount_amount', 'taxable_value', 'cgst_amount', 'sgst_amount', 'round_off', 'total_amount'],
+    totals: ['item_discount', 'subtotal', 'discount_amount', 'taxable_value', 'cgst_amount', 'sgst_amount', 'round_off', 'total_amount', 'returned_amount'],
+  },
+  payments: {
+    label: 'Payments',
+    endpoint: '/reports/payments',
+    filters: ['dates'],
+    // Money received per mode on completed bills. A split bill counts under each of its modes, so bills aren't totalled.
+    transform: (d) => [
+      ...d.modes.map((m) => ({ mode: modeName(m.mode), bills: m.bills, amount: m.amount })),
+      ...(Number(d.not_recorded.bills) ? [{ mode: 'Not recorded (older bills)', bills: d.not_recorded.bills, amount: d.not_recorded.amount }] : []),
+    ],
+    columns: [
+      { key: 'mode', label: 'Payment mode' }, { key: 'bills', label: 'Bills', type: 'qty' },
+      { key: 'amount', label: 'Amount', type: 'money' },
+    ],
+    totals: ['amount'],
+  },
+  returns: {
+    label: 'Returns',
+    endpoint: '/reports/returns',
+    filters: ['dates', 'customer'],
+    columns: [
+      { key: 'return_no', label: 'Return no.' }, { key: 'return_date', label: 'Date', type: 'date' },
+      { key: 'invoice_no', label: 'Against bill' }, { key: 'customer', label: 'Customer' }, { key: 'gstin', label: 'GSTIN' },
+      { key: 'type', label: 'Type', type: 'badge' }, { key: 'qty', label: 'Qty', type: 'qty' },
+      { key: 'taxable_value', label: 'Taxable value', type: 'money' }, { key: 'cgst_amount', label: 'CGST', type: 'money' },
+      { key: 'sgst_amount', label: 'SGST', type: 'money' }, { key: 'amount', label: 'Amount', type: 'money' },
+    ],
+    totals: ['taxable_value', 'cgst_amount', 'sgst_amount', 'amount'],
   },
   supplierWise: {
     label: 'Supplier-wise',
@@ -90,7 +120,7 @@ export default function Reports() {
     let live = true; // ignore a slow response from a previous report/filter
     api
       .get(report.endpoint, { params })
-      .then((r) => live && setRows(r.data.data))
+      .then((r) => live && setRows(report.transform ? report.transform(r.data.data) : r.data.data))
       .catch(() => live && setError('Failed to load report'));
     return () => { live = false; };
   }, [report, filters]);
