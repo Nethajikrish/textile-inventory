@@ -99,3 +99,14 @@ List<GstRow> gstSummary(List items) {
       }(),
   ];
 }
+
+/// How a bill is paid. Must match the server's list (server/app/bill.py PAYMENT_MODES).
+const paymentModes = {'cash': 'Cash', 'upi': 'UPI', 'card': 'Card', 'bank': 'Bank transfer'};
+String modeName(dynamic id) => paymentModes[s(id)] ?? s(id);
+
+/// "Paid by" lines for a saved bill, as (label, amount). Bills saved before payment methods existed have none.
+List<(String, String)> paymentLines(Map sale) {
+  final list = (sale['payments'] as List? ?? []).cast<Map>();
+  if (list.isEmpty) return [('Payment not recorded', '')];
+  return [for (final p in list) ('${modeName(p['mode'])}${s(p['reference']).isEmpty ? '' : ' (${p['reference']})'}', money(p['amount']))];
+}

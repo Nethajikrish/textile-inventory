@@ -12,10 +12,10 @@ React (Vite + Tailwind) frontend, Core PHP REST API, MySQL database.
 | Suppliers & customers | Contact details with GSTIN validation |
 | Quotations | Customer quotations become a sales bill; supplier quotations become a purchase order. Print / save as PDF. Quotations never change stock |
 | Purchases | Purchase orders → receive goods (stock goes up) or cancel |
-| Sales | Invoices with GST (stock goes down, overselling blocked), barcode scan entry, discount per line, 80 mm receipt / A4 print, cancel (stock restored), refund or exchange within 7 days of the bill date |
+| Sales | Invoices with GST (stock goes down, overselling blocked), barcode scan entry, discount per line, payment by cash / UPI / card / bank transfer (split across modes allowed), 80 mm receipt / A4 print, cancel (stock restored), refund or exchange within 7 days of the bill date |
 | Stock | Current stock grouped by product, color or lot; full stock ledger; damage / return / correction adjustments; low-stock alerts |
 | Dashboard | Stock value, low stock, month totals, 6-month sales vs purchases chart, recent purchases and sales |
-| Reports | Stock, purchases, sales, supplier-wise; date filters; CSV export that opens in Excel |
+| Reports | Stock, purchases, sales, payments by mode, supplier-wise; date filters; CSV export that opens in Excel |
 
 Every stock change goes through one function (`stock_move` in `backend/helpers/stock.php`) inside a transaction, so `products.stock_qty` and `stock_ledger` always agree.
 
@@ -122,6 +122,17 @@ To restore, download the zip from Drive and pass it to `restore-database.ps1 -Zi
 
 **Updating:** rebuild and replace `index.html` + `assets/`. Copy `backend/` only if PHP changed — keep the server's `config.php` and `uploads/`. Run any new `database/migrations/*.sql`.
 
+**Upgrading to payment methods (migration 009)** — the new frontend and backend must go in together: the new backend
+rejects bills that don't say how they were paid, and the old frontend doesn't send that.
+1. Back up the database first: `powershell -ExecutionPolicy Bypass -File scripts\backup-database.ps1 -Force` (backups go to `E:\TextileBackups` unless the client set another folder), and check the new backup file exists.
+2. Check that migrations 001–008 were applied (phpMyAdmin shows a `quotations` table).
+3. Replace `index.html` + `assets/` **and** `backend/` (keep `backend/config/config.php` and `backend/uploads/`).
+4. Run `database/migrations/009_sale_payments.sql` in phpMyAdmin (safe to run twice). It only adds the `sale_payments`
+   table; existing invoices are not changed and show "Payment not recorded".
+5. Test: an all-cash bill, a cash + UPI bill, print one, open an old invoice, and the Payments report.
+
+To roll back: `DROP TABLE sale_payments;` and put back the previous `index.html`, `assets/` and `backend/`.
+
 ## API
 
 All responses: `{ success, message, data }`. Send `Authorization: Bearer <token>`. List endpoints take `page`, `per_page`, `search`; date filters take `from` / `to` as `YYYY-MM-DD`.
@@ -141,5 +152,5 @@ All responses: `{ success, message, data }`. Send `Authorization: Bearer <token>
 | POST | /sales/{id}/cancel | Admin, Manager |
 | GET | /stock/summary?group=product\|color\|lot, /stock/ledger, /stock/alerts | any |
 | POST | /stock/adjust | Admin, Manager |
-| GET | /reports/stock, /reports/purchases, /reports/sales, /reports/supplier-wise | Admin, Manager |
+| GET | /reports/stock, /reports/purchases, /reports/sales, /reports/payments, /reports/supplier-wise | Admin, Manager |
 | GET / POST / PUT | /users, /roles | Admin |

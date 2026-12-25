@@ -156,6 +156,23 @@ def report_sales(request: Request, _=Depends(writer), conn=Depends(get_db)):
                              WHERE {where} ORDER BY s.sale_date, s.id""", params))
 
 
+@router.get('/reports/payments')
+def report_payments(request: Request, _=Depends(writer), conn=Depends(get_db)):
+    """Money received per payment mode (completed invoices only). Bills saved before payment methods existed
+    are totalled separately as "not recorded"."""
+    where, params = _date_where(request.query_params, 's.sale_date')
+    where += " AND s.status = 'completed'"
+    modes = rows(conn, f"""SELECT p.mode, COUNT(DISTINCT s.id) AS bills, ROUND(SUM(p.amount), 2) AS amount
+                           FROM sale_payments p JOIN sales s ON s.id = p.sale_id
+                           WHERE {where} GROUP BY p.mode
+                           ORDER BY CASE p.mode WHEN 'cash' THEN 1 WHEN 'upi' THEN 2 WHEN 'card' THEN 3 ELSE 4 END""", params)
+    not_recorded = rows(conn, f"""SELECT COUNT(*) AS bills, ROUND(COALESCE(SUM(MAX(s.total_amount - s.exchange_credit, 0)), 0), 2) AS amount
+                                  FROM sales s
+                                  WHERE {where} AND NOT EXISTS (SELECT 1 FROM sale_payments p WHERE p.sale_id = s.id)
+                                    AND s.total_amount - s.exchange_credit > 0""", params)[0]
+    return ok({'modes': modes, 'not_recorded': not_recorded})
+
+
 @router.get('/reports/returns')
 def report_returns(request: Request, _=Depends(writer), conn=Depends(get_db)):
     q = request.query_params

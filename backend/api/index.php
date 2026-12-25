@@ -135,6 +135,7 @@ switch ($resource) {
         if ($action === 'purchases')     ReportController::purchases();
         if ($action === 'sales')         ReportController::sales();
         if ($action === 'returns')       ReportController::returns();
+        if ($action === 'payments')      ReportController::payments();
         if ($action === 'supplier-wise') ReportController::supplierWise();
         fail('Route not found', 404);
         break;

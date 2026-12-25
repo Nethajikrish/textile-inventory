@@ -173,6 +173,11 @@ Future<Uint8List> invoicePdf(Map sale, Map company, {required String format, boo
             r('Exchange credit (${s(sale['exchange_return_no'])})', '- ${money(f.credit)}'),
             r(f.balance < 0 ? 'REFUNDED' : 'BALANCE PAID', money(f.balance.abs()), bold: true),
           ],
+          if (f.balance > 0) ...[
+            pw.SizedBox(height: 2),
+            pw.Text('Paid by', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
+            for (final (label, amount) in paymentLines(sale)) r(label, amount),
+          ],
           hr(),
           _gstTable(f.gstRows, small: true),
           if (f.inclusive) pw.Text('Prices inclusive of GST', style: const pw.TextStyle(fontSize: 7.5)),
@@ -272,6 +277,11 @@ Future<Uint8List> invoicePdf(Map sale, Map company, {required String format, boo
                 if (f.credit > 0) ...[
                   _line('Exchange credit (${s(sale['exchange_return_no'])})', '- ${money(f.credit)}'),
                   _line(f.balance < 0 ? 'Refunded to customer' : 'Balance paid', money(f.balance.abs()), bold: true),
+                ],
+                if (f.balance > 0) ...[
+                  pw.Divider(height: 8, thickness: 0.5),
+                  pw.Align(alignment: pw.Alignment.centerLeft, child: pw.Text('PAID BY', style: _small(7))),
+                  for (final (label, amount) in paymentLines(sale)) _line(label, amount),
                 ],
                 if (f.saved > 0.5)
                   pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('You saved ${money(f.saved)}', style: pw.TextStyle(color: PdfColors.green800, fontWeight: pw.FontWeight.bold))),

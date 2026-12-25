@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../core/bill.dart';
 import '../core/format.dart';
 import '../widgets/common.dart';
 
@@ -14,12 +15,19 @@ class _Col {
 }
 
 class _Report {
-  const _Report(this.label, this.endpoint, this.filters, this.columns, this.totals);
+  const _Report(this.label, this.endpoint, this.filters, this.columns, this.totals, {this.transform});
   final String label, endpoint;
   final List<String> filters;
   final List<_Col> columns;
   final List<String> totals;
+  final List Function(dynamic data)? transform; // turns the API answer into table rows
 }
+
+/// Money received per mode on completed bills. A split bill counts under each of its modes, so bills aren't totalled.
+List _paymentRows(dynamic d) => [
+      for (final m in d['modes']) {'mode': modeName(m['mode']), 'bills': m['bills'], 'amount': m['amount']},
+      if (n(d['not_recorded']['bills']) > 0) {'mode': 'Not recorded (older bills)', ...Map<String, dynamic>.from(d['not_recorded'])},
+    ];
 
 const _reports = {
   'stock': _Report('Stock', '/reports/stock', ['category', 'low'], [
@@ -36,6 +44,9 @@ const _reports = {
     _Col('taxable_value', 'Taxable value', 'money'), _Col('cgst_amount', 'CGST', 'money'), _Col('sgst_amount', 'SGST', 'money'),
     _Col('round_off', 'Round off', 'money'), _Col('total_amount', 'Net amount', 'money'), _Col('returned_amount', 'Returned', 'money'),
   ], ['item_discount', 'subtotal', 'discount_amount', 'taxable_value', 'cgst_amount', 'sgst_amount', 'round_off', 'total_amount', 'returned_amount']),
+  'payments': _Report('Payments', '/reports/payments', ['dates'], [
+    _Col('mode', 'Payment mode'), _Col('bills', 'Bills', 'qty'), _Col('amount', 'Amount', 'money'),
+  ], ['amount'], transform: _paymentRows),
   'returns': _Report('Returns', '/reports/returns', ['dates', 'customer'], [
     _Col('return_no', 'Return no.'), _Col('return_date', 'Date', 'date'), _Col('invoice_no', 'Against bill'), _Col('customer', 'Customer'),
     _Col('gstin', 'GSTIN'), _Col('type', 'Type', 'badge'), _Col('qty', 'Qty', 'qty'), _Col('taxable_value', 'Taxable value', 'money'),
@@ -94,7 +105,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         if (f.contains('customer')) 'customer_id': _customerId,
         if (f.contains('status')) 'status': _status,
       });
-      if (mounted && req == _request) setState(() => _rows = d);
+      if (mounted && req == _request) setState(() => _rows = _r.transform?.call(d) ?? d);
     } catch (e) {
       if (mounted && req == _request) setState(() => _error = errText(e));
     }

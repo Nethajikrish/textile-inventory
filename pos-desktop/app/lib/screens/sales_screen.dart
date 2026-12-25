@@ -5,6 +5,7 @@ import '../core/bill.dart';
 import '../core/format.dart';
 import '../widgets/common.dart';
 import '../widgets/items_editor.dart';
+import '../widgets/payments.dart';
 import 'print_screen.dart';
 import 'shell.dart';
 
@@ -78,6 +79,7 @@ class _NewInvoiceState extends State<NewInvoice> {
   String? _error;
   bool _saving = false;
   final _picker = FocusNode();
+  final _pay = Payments();
 
   @override
   void initState() {
@@ -85,9 +87,20 @@ class _NewInvoiceState extends State<NewInvoice> {
     _load();
   }
 
+  // Every change to the bill (items, discount, exchange credit) re-syncs the amount the payments must add up to,
+  // outside build so the pre-filled Cash amount never changes a text box mid-frame.
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(() {
+      fn();
+      _pay.sync(_bill.total - n(_credit?['amount']));
+    });
+  }
+
   @override
   void dispose() {
     _picker.dispose();
+    _pay.dispose();
     super.dispose();
   }
 
@@ -167,7 +180,7 @@ class _NewInvoiceState extends State<NewInvoice> {
   Future<void> _save() async {
     if (_saving) return;
     final b = _bill;
-    final err = _discountError(b) ?? (_lines.isEmpty ? 'Add at least one item' : null);
+    final err = _discountError(b) ?? (_lines.isEmpty ? 'Add at least one item' : null) ?? _pay.error;
     if (err != null) return setState(() => _error = err);
     setState(() {
       _error = null;
@@ -186,6 +199,7 @@ class _NewInvoiceState extends State<NewInvoice> {
         'items': [for (final l in _lines) l.toJson()],
         'exchange_return_id': _credit?['id'],
         'quotation_id': _quote?['id'],
+        'payments': _pay.toJson(),
       });
       if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PrintScreen.invoice(idOf(res['id'])!)));
@@ -260,10 +274,21 @@ class _NewInvoiceState extends State<NewInvoice> {
     final discErr = _discountError(b);
     final isPercent = _discountType == 'percent';
 
+    void addPayment() {
+      if (_pay.due == 0) return;
+      final row = _pay.add();
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        row.focus.requestFocus();
+        row.amount.selection = TextSelection(baseOffset: 0, extentOffset: row.amount.text.length);
+      });
+    }
+
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): _save,
         const SingleActivator(LogicalKeyboardKey.enter, control: true): _save,
+        const SingleActivator(LogicalKeyboardKey.keyP, alt: true): addPayment,
       },
       child: Focus(
         autofocus: true,
@@ -339,6 +364,11 @@ class _NewInvoiceState extends State<NewInvoice> {
                       Align(alignment: Alignment.centerRight, child: Text('Customer saves ${money(saved)} on MRP', style: TextStyle(color: Colors.green.shade700, fontSize: 12))),
                   ]),
                 ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: PaymentsEditor(payments: _pay, hasCredit: _credit != null, onChanged: () => setState(() {}), onAdd: addPayment),
               ),
               const SizedBox(height: 16),
               Row(mainAxisAlignment: MainAxisAlignment.end, children: [

@@ -69,7 +69,8 @@ def test_sale_bill_maths_return_and_cancel(admin):
     b = make_product(admin, 'S-B', 1120, gst=12, opening=5)
     body = {'sale_date': TODAY, 'discount_type': 'amount', 'discount_value': 25.5,
             'items': [{'product_id': a, 'qty': 3, 'rate': 105, 'discount_type': 'percent', 'discount_value': 10},
-                      {'product_id': b, 'qty': 1, 'rate': 1120}]}
+                      {'product_id': b, 'qty': 1, 'rate': 1120}],
+            'payments': [{'mode': 'cash', 'amount': 1378}]}
     nxt = call('GET', '/sales/next-number', admin)['data']['invoice_no']
     res = call('POST', '/sales', admin, 201, json=body)['data']
     assert res['invoice_no'] == nxt
@@ -81,7 +82,7 @@ def test_sale_bill_maths_return_and_cancel(admin):
     assert call('GET', f'/products/{a}', admin)['data']['stock_qty'] == 7
 
     # Overselling is blocked and nothing is written.
-    over = {**body, 'items': [{'product_id': b, 'qty': 50, 'rate': 1120}]}
+    over = {**body, 'items': [{'product_id': b, 'qty': 50, 'rate': 1120}], 'payments': [{'mode': 'cash', 'amount': 55975}]}
     msg = call('POST', '/sales', admin, 422, json=over)['message']
     assert msg.startswith('Insufficient stock') and '(available: 4)' in msg
 
@@ -92,11 +93,12 @@ def test_sale_bill_maths_return_and_cancel(admin):
     assert ret['amount'] == round(line_a['taxable_amount'] / 3 + line_a['gst_amount'] / 3)
     assert call('GET', f'/products/{a}', admin)['data']['stock_qty'] == 8
     call('POST', f"/sales/{res['id']}/returns", admin, 422, json={'type': 'refund', 'items': [{'sale_item_id': line_a['id'], 'qty': 3}]})
+    rest = [{'mode': 'cash', 'amount': 105 - ret['amount']}]
     ex = call('POST', '/sales', admin, 201, json={'sale_date': TODAY, 'exchange_return_id': ret['id'],
-                                                 'items': [{'product_id': a, 'qty': 1, 'rate': 105}]})['data']
+                                                 'items': [{'product_id': a, 'qty': 1, 'rate': 105}], 'payments': rest})['data']
     assert call('GET', f"/sales/{ex['id']}", admin)['data']['exchange_credit'] == ret['amount']
     call('POST', '/sales', admin, 422, json={'sale_date': TODAY, 'exchange_return_id': ret['id'],
-                                             'items': [{'product_id': a, 'qty': 1, 'rate': 105}]})
+                                             'items': [{'product_id': a, 'qty': 1, 'rate': 105}], 'payments': rest})
 
     # A bill with returns cannot be cancelled; the exchange bill can, which frees the credit again.
     call('POST', f"/sales/{res['id']}/cancel", admin, 422)
@@ -108,7 +110,8 @@ def test_sale_bill_maths_return_and_cancel(admin):
 def test_return_window(admin):
     a = make_product(admin, 'OLD-1', 100)
     old = (date.today() - timedelta(days=8)).isoformat()
-    sid = call('POST', '/sales', admin, 201, json={'sale_date': old, 'items': [{'product_id': a, 'qty': 1, 'rate': 100}]})['data']['id']
+    sid = call('POST', '/sales', admin, 201, json={'sale_date': old, 'items': [{'product_id': a, 'qty': 1, 'rate': 100}],
+                                                   'payments': [{'mode': 'cash', 'amount': 100}]})['data']['id']
     s = call('GET', f'/sales/{sid}', admin)['data']
     assert s['returnable'] is False
     msg = call('POST', f'/sales/{sid}/returns', admin, 422, json={'type': 'refund', 'items': [{'sale_item_id': s['items'][0]['id'], 'qty': 1}]})['message']
@@ -136,7 +139,8 @@ def test_purchase_and_quotations(admin):
                                                       'items': [{'product_id': p, 'qty': 2, 'rate': 50}]})['data']
     q = call('GET', f"/quotations/{cq['id']}", admin)['data']
     assert q['total_amount'] == 100 and q['party'] == 'Walk-in customer'
-    bill = call('POST', '/sales', admin, 201, json={'sale_date': TODAY, 'quotation_id': cq['id'], 'items': [{'product_id': p, 'qty': 2, 'rate': 50}]})['data']
+    bill = call('POST', '/sales', admin, 201, json={'sale_date': TODAY, 'quotation_id': cq['id'], 'items': [{'product_id': p, 'qty': 2, 'rate': 50}],
+                                                    'payments': [{'mode': 'upi', 'amount': 100}]})['data']
     assert call('GET', f"/quotations/{cq['id']}", admin)['data']['converted_no'] == bill['invoice_no']
 
 
@@ -148,7 +152,7 @@ def test_stock_reports_dashboard_masters(admin):
     assert [i['txn_type'] for i in led['items']] == ['damage', 'opening']
     assert any(r['label'] for r in call('GET', '/stock/summary?group=color', admin)['data'])
     assert call('GET', '/stock/alerts', admin)['data']
-    for r in ('stock', 'purchases', 'sales', 'returns', 'supplier-wise'):
+    for r in ('stock', 'purchases', 'sales', 'payments', 'returns', 'supplier-wise'):
         call('GET', f'/reports/{r}?from=2020-01-01&to={TODAY}', admin)
     d = call('GET', '/dashboard', admin)['data']
     assert len(d['monthly']) == 6 and d['products'] > 0
@@ -176,3 +180,106 @@ def test_settings_password_backup(admin):
     call('POST', '/me/password', admin, 422, json={'current_password': 'nope', 'new_password': 'whatever123'})
     f = backup.make_backup()
     assert f.exists() and backup.list_backups()
+
+
+def test_payments(admin):
+    a = make_product(admin, 'PAY-A', 100, opening=50)
+    day = (date.today() - timedelta(days=3)).isoformat()  # a day no other test bills on
+    base = {'sale_date': day, 'items': [{'product_id': a, 'qty': 2, 'rate': 100}]}  # 200 due
+
+    def bill(payments, expect=201):
+        return call('POST', '/sales', admin, expect, json={**base, 'payments': payments})
+
+    # Rejected, and nothing written.
+    before = call('GET', f'/products/{a}', admin)['data']['stock_qty']
+    assert bill(None, 422)['message'] == 'Enter how the bill was paid'
+    assert bill([], 422)['message'] == 'Payments are short by 200.00; 200.00 is due'
+    assert bill([{'mode': 'cash', 'amount': 150}], 422)['message'] == 'Payments are short by 50.00; 200.00 is due'
+    assert bill([{'mode': 'cash', 'amount': 250}], 422)['message'] == 'Payments are 50.00 more than the 200.00 due'
+    assert bill([{'mode': 'cheque', 'amount': 200}], 422)['message'].startswith('Choose a valid payment mode')
+    assert bill([{'mode': 'cash', 'amount': 200}, {'mode': 'upi', 'amount': 0}], 422)['message'] == 'Each payment amount must be more than zero'
+    assert call('GET', f'/products/{a}', admin)['data']['stock_qty'] == before
+
+    # Single and split payments are stored and returned.
+    one = bill([{'mode': 'cash', 'amount': 200}])['data']
+    assert call('GET', f"/sales/{one['id']}", admin)['data']['payments'] == [{'mode': 'cash', 'amount': 200, 'reference': None}]
+    split = bill([{'mode': 'cash', 'amount': 80}, {'mode': 'upi', 'amount': 120, 'reference': ' 4521 '}])['data']
+    assert call('GET', f"/sales/{split['id']}", admin)['data']['payments'] == [
+        {'mode': 'cash', 'amount': 80, 'reference': None}, {'mode': 'upi', 'amount': 120, 'reference': '4521'}]
+
+    # A failure part-way through saving leaves neither the bill nor its payments.
+    n = db.val(db.connect(), 'SELECT COUNT(*) FROM sale_payments')
+    call('POST', '/sales', admin, 422, json={**base, 'items': [{'product_id': a, 'qty': 999, 'rate': 1}],
+                                             'payments': [{'mode': 'cash', 'amount': 999}]})
+    assert db.val(db.connect(), 'SELECT COUNT(*) FROM sale_payments') == n
+
+    # Exchange credit lowers what is due; when it covers the bill, no payments.
+    s = call('GET', f"/sales/{one['id']}", admin)['data']
+    ret = call('POST', f"/sales/{one['id']}/returns", admin, 201,
+               json={'type': 'exchange', 'items': [{'sale_item_id': s['items'][0]['id'], 'qty': 1}]})['data']  # 100 credit
+    ex = {'sale_date': day, 'exchange_return_id': ret['id'], 'items': [{'product_id': a, 'qty': 3, 'rate': 100}]}
+    call('POST', '/sales', admin, 422, json={**ex, 'payments': [{'mode': 'card', 'amount': 300}]})
+    call('POST', '/sales', admin, 201, json={**ex, 'payments': [{'mode': 'card', 'amount': 200}]})
+    ret2 = call('POST', f"/sales/{one['id']}/returns", admin, 201,
+                json={'type': 'exchange', 'items': [{'sale_item_id': s['items'][0]['id'], 'qty': 1}]})['data']
+    covered = {'sale_date': day, 'exchange_return_id': ret2['id'], 'items': [{'product_id': a, 'qty': 1, 'rate': 100}]}
+    assert call('POST', '/sales', admin, 422, json={**covered, 'payments': [{'mode': 'cash', 'amount': 100}]})['message'].startswith('Nothing is left to pay')
+    free = call('POST', '/sales', admin, 201, json={**covered, 'payments': []})['data']
+    assert call('GET', f"/sales/{free['id']}", admin)['data']['payments'] == []
+
+    # Day report: completed bills only; a cancelled bill drops out. Bills with no payment rows count as not recorded.
+    gone = bill([{'mode': 'cash', 'amount': 200}])['data']
+    call('POST', f"/sales/{gone['id']}/cancel", admin)
+    with db.tx(c := db.connect()):  # a bill saved before payment methods existed
+        old = db.insert(c, "INSERT INTO sales (invoice_no, sale_date, total_amount, created_by) VALUES ('OLD-PAY-1', ?, 500, 1)", (day,))
+    r = call('GET', f'/reports/payments?from={day}&to={day}', admin)['data']
+    assert r['modes'] == [{'mode': 'cash', 'bills': 2, 'amount': 280}, {'mode': 'upi', 'bills': 1, 'amount': 120},
+                          {'mode': 'card', 'bills': 1, 'amount': 200}]
+    assert r['not_recorded'] == {'bills': 1, 'amount': 500}
+    assert call('GET', f'/sales/{old}', admin)['data']['payments'] == []
+
+
+def test_schema_upgrade_from_version_1(tmp_path):
+    """A database made by the previous release (no sale_payments, version 1) is upgraded on start-up; its data stays."""
+    old_schema = db.SCHEMA.read_text(encoding='utf-8')
+    start = old_schema.index('-- How the bill was paid')
+    end = old_schema.index('CREATE TABLE sale_returns')
+    old_schema = (old_schema[:start] + old_schema[end:]).replace('VALUES (2);', 'VALUES (1);')
+    path = tmp_path / 'old.db'
+    c = db.connect(path)
+    c.executescript(old_schema)
+    c.execute("INSERT INTO roles (name) VALUES ('Admin')")
+    c.execute("INSERT INTO sales (invoice_no, sale_date, total_amount) VALUES ('INV-OLD-1', '2026-01-05', 1234)")
+    c.close()
+
+    assert db.initialise(path) is False
+    c = db.connect(path)
+    assert db.schema_version(c) == db.LATEST_VERSION == 2
+    assert db.val(c, "SELECT total_amount FROM sales WHERE invoice_no = 'INV-OLD-1'") == 1234
+    assert db.val(c, 'SELECT COUNT(*) FROM sale_payments') == 0
+    with pytest.raises(Exception):  # the CHECK constraints came with the table
+        c.execute("INSERT INTO sale_payments (sale_id, mode, amount) VALUES (1, 'cheque', 10)")
+    c.close()
+    assert db.migrate(db.connect(path), path) == []  # running again changes nothing
+
+
+def test_upgrade_backs_up_live_database_first(tmp_path, monkeypatch):
+    path = tmp_path / 'live.db'
+    db.initialise(path)
+    c = db.connect(path)
+    c.execute('DROP TABLE sale_payments')
+    c.execute('UPDATE schema_version SET version = 1')
+    monkeypatch.setattr(db, 'DB_PATH', path)  # pretend this is the server's own database
+    monkeypatch.setattr(backup, 'DB_PATH', path)
+    made = []
+    real = backup.make_backup
+    monkeypatch.setattr(backup, 'make_backup', lambda: made.append(real()) or made[-1])
+    assert db.migrate(c, path) == [2]
+    assert len(made) == 1 and made[0].exists()
+    assert db.schema_version(c) == 2
+
+
+def test_new_database_is_latest_version(tmp_path):
+    path = tmp_path / 'new.db'
+    assert db.initialise(path) is True
+    assert db.schema_version(db.connect(path)) == db.LATEST_VERSION

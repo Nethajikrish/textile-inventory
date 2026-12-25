@@ -67,6 +67,31 @@ class ReportController
         ok($s->fetchAll());
     }
 
+    // GET /reports/payments?from=&to=  Money received per payment mode (completed invoices only).
+    // Bills saved before payment methods existed are totalled separately as "not recorded".
+    public static function payments(): void
+    {
+        [$where, $params] = self::dateWhere('s.sale_date');
+        $where .= " AND s.status = 'completed'";
+
+        $s = db()->prepare(
+            "SELECT p.mode, COUNT(DISTINCT s.id) AS bills, SUM(p.amount) AS amount
+             FROM sale_payments p JOIN sales s ON s.id = p.sale_id
+             WHERE $where GROUP BY p.mode ORDER BY FIELD(p.mode, 'cash', 'upi', 'card', 'bank')"
+        );
+        $s->execute($params);
+        $modes = $s->fetchAll();
+
+        $s = db()->prepare(
+            "SELECT COUNT(*) AS bills, COALESCE(SUM(GREATEST(s.total_amount - s.exchange_credit, 0)), 0) AS amount
+             FROM sales s
+             WHERE $where AND NOT EXISTS (SELECT 1 FROM sale_payments p WHERE p.sale_id = s.id)
+               AND s.total_amount - s.exchange_credit > 0"
+        );
+        $s->execute($params);
+        ok(['modes' => $modes, 'not_recorded' => $s->fetch()]);
+    }
+
     // GET /reports/returns?from=&to=&customer_id=  (by return date)
     public static function returns(): void
     {

@@ -71,3 +71,33 @@ function compute_bill(array $lines, string $discountType, float $discountValue):
         'total'     => $total,
     ];
 }
+
+// How a bill was paid. A bill may be split across modes (cash + UPI ...); exchange credit is not a payment.
+const PAYMENT_MODES = ['cash', 'upi', 'card', 'bank'];
+
+// Checks the shape of payments: [{mode, amount, reference?}]. The total is checked against the bill in check_payments_total().
+function validated_payments($payments): array
+{
+    if (!is_array($payments)) fail('Enter how the bill was paid', 422);
+    $out = [];
+    foreach ($payments as $p) {
+        $mode = is_array($p) ? ($p['mode'] ?? '') : '';
+        if (!in_array($mode, PAYMENT_MODES, true)) fail('Choose a valid payment mode (Cash, UPI, Card or Bank transfer)', 422);
+        $amount = round((float)($p['amount'] ?? 0), 2);
+        if ($amount <= 0) fail('Each payment amount must be more than zero', 422);
+        $ref = trim((string)($p['reference'] ?? ''));
+        if (mb_strlen($ref) > 60) fail('Payment reference is too long (60 characters at most)', 422);
+        $out[] = ['mode' => $mode, 'amount' => $amount, 'reference' => $ref === '' ? null : $ref];
+    }
+    return $out;
+}
+
+// The payments must add up exactly to what the customer owes: bill total less any exchange credit.
+function check_payments_total(array $payments, float $due): void
+{
+    $due = round(max(0.0, $due), 2);
+    $paid = round(array_sum(array_column($payments, 'amount')), 2);
+    if ($due == 0.0 && $payments) throw new HttpError('Nothing is left to pay on this bill; remove the payments');
+    if ($paid < $due - 0.005) throw new HttpError('Payments are short by ' . number_format($due - $paid, 2) . '; ' . number_format($due, 2) . ' is due');
+    if ($paid > $due + 0.005) throw new HttpError('Payments are ' . number_format($paid - $due, 2) . ' more than the ' . number_format($due, 2) . ' due');
+}

@@ -1,5 +1,6 @@
 """SQLite access. One connection per request; writes run in BEGIN IMMEDIATE transactions,
 which serialise them across all counters (this replaces MySQL's SELECT ... FOR UPDATE)."""
+import logging
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,6 +9,7 @@ from .config import CONFIG
 
 DB_PATH = Path(CONFIG['data_dir']) / 'textile_inventory.db'
 SCHEMA = Path(__file__).with_name('schema.sql')
+log = logging.getLogger('db')
 
 # Default login: admin@textile.local / Admin@123 (same bcrypt hash as the PHP app; change it after first login)
 ADMIN_HASH = '$2y$10$m9zYW3tf56wrJmpJjoo4TuTgYYe/ZaZF4LQs6nr.Rh2Yg6SvY7tlW'
@@ -63,13 +65,57 @@ def insert(conn, sql: str, params=()) -> int:
     return conn.execute(sql, params).lastrowid
 
 
+# Upgrades for databases created by an older version. schema.sql always holds the latest full schema (for a new
+# database) and its schema_version row must equal the highest key here. Each entry runs in one transaction together
+# with the version bump, so an upgrade is either fully applied or not at all. Never edit a shipped entry: add one.
+MIGRATIONS: dict[int, list[str]] = {
+    # 2: payment methods on sales invoices (split payments allowed)
+    2: [
+        """CREATE TABLE IF NOT EXISTS sale_payments (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+             mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','bank')),
+             amount REAL NOT NULL CHECK (amount > 0),
+             reference TEXT,
+             created_at TEXT DEFAULT (datetime('now','localtime'))
+           )""",
+        'CREATE INDEX IF NOT EXISTS idx_payment_sale ON sale_payments(sale_id)',
+    ],
+}
+LATEST_VERSION = max(MIGRATIONS)
+
+
+def schema_version(conn) -> int:
+    return val(conn, 'SELECT MAX(version) FROM schema_version') or 1
+
+
+def migrate(conn, path: Path | None = None) -> list[int]:
+    """Brings an existing database up to LATEST_VERSION. Returns the versions applied.
+    The live database is backed up first; if that backup fails, nothing is changed."""
+    pending = [v for v in sorted(MIGRATIONS) if v > schema_version(conn)]
+    if not pending:
+        return []
+    if (path or DB_PATH) == DB_PATH:
+        from . import backup  # backup imports this module
+        backup.make_backup()
+    for v in pending:
+        with tx(conn):
+            for stmt in MIGRATIONS[v]:
+                conn.execute(stmt)
+            conn.execute('UPDATE schema_version SET version = ?', (v,))
+        log.info('Database upgraded to version %s', v)
+    return pending
+
+
 def initialise(path: Path | None = None) -> bool:
-    """Creates the database with seed data if it does not exist yet. Returns True when it was created."""
+    """Creates the database with seed data if it does not exist yet, or upgrades an older one.
+    Returns True when it was created."""
     path = path or DB_PATH
     conn = connect(path)
     try:
         conn.execute('PRAGMA journal_mode = WAL')  # readers never block the billing counters
         if val(conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'products'"):
+            migrate(conn, path)
             return False
         conn.executescript(SCHEMA.read_text(encoding='utf-8'))
         with tx(conn):

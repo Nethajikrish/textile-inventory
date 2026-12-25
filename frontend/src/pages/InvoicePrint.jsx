@@ -4,6 +4,7 @@ import api from '../services/api';
 import { addressLines, useCompany } from '../context/CompanyContext.jsx';
 import { CompanyBlock, PartyBlock, Stamp, TotalLine as Line } from '../components/PrintParts.jsx';
 import { gstSummary } from '../utils/bill';
+import { PaymentLines } from '../components/Payments.jsx';
 import { fmtDate, fmtTime, money, qty, rupeesInWords } from '../utils/format';
 
 const FORMATS = [{ key: 'a4', label: 'A4 / PDF' }, { key: 'receipt', label: '80 mm receipt' }];
@@ -208,6 +209,12 @@ export default function InvoicePrint() {
                 <Line label={f.balance < 0 ? 'Refunded to customer' : 'Balance paid'} value={money(Math.abs(f.balance))} bold />
               </>
             )}
+            {f.balance > 0 && (
+              <div className="border-t pt-1">
+                <div className="text-xs uppercase text-slate-500">Paid by</div>
+                <PaymentLines payments={sale.payments} />
+              </div>
+            )}
             {f.saved > 0.5 && <div className="pt-1 text-right text-sm font-semibold text-green-700">You saved {money(f.saved)}</div>}
             {sale.returns.map((r) => (
               <Line key={r.id} label={`${r.type === 'refund' ? 'Refunded' : 'Exchanged'} ${fmtDate(r.return_date)} (${r.return_no})`} value={money(r.amount)} />
@@ -325,6 +332,12 @@ function Receipt({ sale, company, f, duplicate }) {
         <>
           <R label={`Exchange credit (${sale.exchange_return_no})`} value={`- ${money(f.credit)}`} />
           <R label={f.balance < 0 ? 'REFUNDED' : 'BALANCE PAID'} value={money(Math.abs(f.balance))} bold />
+        </>
+      )}
+      {f.balance > 0 && (
+        <>
+          <div className="mt-1 font-semibold">Paid by</div>
+          <PaymentLines payments={sale.payments} />
         </>
       )}
       {hr}

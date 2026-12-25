@@ -15,8 +15,11 @@ log = logging.getLogger('import')
 
 # Parents before children, so foreign keys hold during the copy.
 TABLES = ['roles', 'users', 'categories', 'units', 'brands', 'counters', 'suppliers', 'customers', 'products',
-          'purchases', 'purchase_items', 'sales', 'sale_items', 'sale_returns', 'sale_return_items',
+          'purchases', 'purchase_items', 'sales', 'sale_items', 'sale_payments', 'sale_returns', 'sale_return_items',
           'quotations', 'quotation_items', 'stock_ledger', 'settings']
+# Tables added by later MySQL migrations; skipped when the MySQL database has not had that migration
+# (sale_payments: database/migrations/009_sale_payments.sql).
+OPTIONAL = {'sale_payments'}
 
 
 def _value(v):
@@ -57,6 +60,9 @@ def import_all(host: str, port: int, user: str, password: str, database: str, up
                 lite.execute(f'DELETE FROM {t}')
             lite.execute('DELETE FROM sqlite_sequence')
             for t in TABLES:
+                if t in OPTIONAL and not cur.execute('SHOW TABLES LIKE %s', (t,)):
+                    log.info('%-18s not in MySQL (migration not applied), skipped', t)
+                    continue
                 cur.execute(f'SELECT * FROM `{t}`')
                 mcols = [d[0] for d in cur.description]
                 cols = [c for c in mcols if c in lite_cols[t]]

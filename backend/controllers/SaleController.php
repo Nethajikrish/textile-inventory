@@ -76,6 +76,11 @@ class SaleController
         $s = db()->prepare('SELECT id, return_no, return_date, type, amount FROM sale_returns WHERE sale_id = ? ORDER BY id');
         $s->execute([$id]);
         $sale['returns'] = $s->fetchAll();
+
+        // Empty for bills saved before payment methods existed ("Payment not recorded").
+        $s = db()->prepare('SELECT mode, amount, reference FROM sale_payments WHERE sale_id = ? ORDER BY id');
+        $s->execute([$id]);
+        $sale['payments'] = $s->fetchAll();
         $sale['return_days'] = self::RETURN_DAYS;
         $sale['return_until'] = self::returnUntil($sale['sale_date']);
         $sale['returnable'] = self::returnable($sale);
@@ -200,11 +205,12 @@ class SaleController
         $items = with_product_master(validated_items($in['items'] ?? null, true));
         $exchangeId = (int)($in['exchange_return_id'] ?? 0) ?: null;
         $quotationId = (int)($in['quotation_id'] ?? 0) ?: null;
+        $payments = validated_payments($in['payments'] ?? null);
 
         $bill = compute_bill($items, $discountType, $discountValue);
 
         try {
-            $result = tx(function (PDO $pdo) use ($in, $customerId, $counterId, $date, $time, $discountType, $discountValue, $bill, $user, $exchangeId, $quotationId) {
+            $result = tx(function (PDO $pdo) use ($in, $customerId, $counterId, $date, $time, $discountType, $discountValue, $bill, $user, $exchangeId, $quotationId, $payments) {
                 // Each quotation can become one bill only.
                 if ($quotationId) {
                     $s = $pdo->prepare("SELECT id FROM quotations WHERE id = ? AND type = 'customer' AND status = 'open' FOR UPDATE");
@@ -220,6 +226,7 @@ class SaleController
                     $credit = $s->fetchColumn();
                     if ($credit === false) throw new HttpError('This exchange credit is not available');
                 }
+                check_payments_total($payments, $bill['total'] - (float)$credit);
 
                 $no = next_doc_no('sales', 'invoice_no', 'INV');
                 $pdo->prepare('INSERT INTO sales (invoice_no, customer_id, counter_id, sale_date, sale_time, subtotal, discount_type,
@@ -241,6 +248,9 @@ class SaleController
                                    $it['discount_amount'], $it['amount'], $it['gst_percent'], $it['taxable_amount'], $it['gst_amount']]);
                     stock_move($it['product_id'], 'sale', $id, 0, $it['qty'], "Invoice $no", $user['id']);
                 }
+
+                $ins = $pdo->prepare('INSERT INTO sale_payments (sale_id, mode, amount, reference) VALUES (?, ?, ?, ?)');
+                foreach ($payments as $p) $ins->execute([$id, $p['mode'], $p['amount'], $p['reference']]);
                 return ['id' => $id, 'invoice_no' => $no];
             });
         } catch (PDOException $e) {

@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Request
 
-from ..bill import compute_bill, validated_bill_discount, with_product_master
+from ..bill import check_payments_total, compute_bill, validated_bill_discount, validated_payments, with_product_master
 from ..db import get_db, insert, row, rows, tx, val
 from ..security import current_user, writer
 from ..stock import fmt_qty, next_doc_no, stock_move, validated_items
@@ -74,6 +74,8 @@ def show(sid: int, _=Depends(current_user), conn=Depends(get_db)):
                                   FROM sale_items i JOIN products p ON p.id = i.product_id JOIN units u ON u.id = p.unit_id
                                   WHERE i.sale_id = ? ORDER BY i.id''', (sid,))
     sale['returns'] = rows(conn, 'SELECT id, return_no, return_date, type, amount FROM sale_returns WHERE sale_id = ? ORDER BY id', (sid,))
+    # Empty for bills saved before payment methods existed ("Payment not recorded").
+    sale['payments'] = rows(conn, 'SELECT mode, amount, reference FROM sale_payments WHERE sale_id = ? ORDER BY id', (sid,))
     sale['return_days'] = RETURN_DAYS
     sale['return_until'] = return_until(sale['sale_date'])
     sale['returnable'] = returnable(sale)
@@ -93,6 +95,7 @@ def store(body: dict = Depends(json_body), user=Depends(current_user), conn=Depe
     dtype, dvalue = validated_bill_discount(body)
     exchange_id = to_int(body.get('exchange_return_id')) or None
     quotation_id = to_int(body.get('quotation_id')) or None
+    payments = validated_payments(body.get('payments'))
     items = with_product_master(conn, validated_items(body.get('items'), True))
     bill = compute_bill(items, dtype, dvalue)
 
@@ -108,6 +111,7 @@ def store(body: dict = Depends(json_body), user=Depends(current_user), conn=Depe
                 if c is None:
                     raise HttpError('This exchange credit is not available')
                 credit = float(c)
+            check_payments_total(payments, bill['total'] - credit)
 
             no = next_doc_no(conn, 'sales', 'invoice_no', 'INV')
             sid = insert(conn, '''INSERT INTO sales (invoice_no, customer_id, counter_id, sale_date, sale_time, subtotal, discount_type,
@@ -127,6 +131,9 @@ def store(body: dict = Depends(json_body), user=Depends(current_user), conn=Depe
                        (sid, it['product_id'], it['qty'], it['mrp'], it['rate'], it['discount_type'], it['discount_value'],
                         it['discount_amount'], it['amount'], it['gst_percent'], it['taxable_amount'], it['gst_amount']))
                 stock_move(conn, it['product_id'], 'sale', sid, 0, it['qty'], f'Invoice {no}', user['id'])
+            for p in payments:
+                insert(conn, 'INSERT INTO sale_payments (sale_id, mode, amount, reference) VALUES (?, ?, ?, ?)',
+                       (sid, p['mode'], p['amount'], p['reference']))
     except sqlite3.IntegrityError:
         raise HttpError('Unknown customer, counter or product')
     return ok({'id': sid, 'invoice_no': no}, f'Bill {no} saved')

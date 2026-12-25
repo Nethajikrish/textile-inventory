@@ -169,6 +169,19 @@ CREATE TABLE sale_items (
   FOREIGN KEY (product_id) REFERENCES products(id)
 ) ENGINE=InnoDB;
 
+-- How the bill was paid; may be split (cash + UPI ...). Adds up to total_amount - exchange_credit.
+-- Bills from before payment methods existed have no rows ("Payment not recorded").
+CREATE TABLE sale_payments (
+  id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  sale_id INT UNSIGNED NOT NULL,
+  mode ENUM('cash','upi','card','bank') NOT NULL,
+  amount DECIMAL(14,2) NOT NULL,
+  reference VARCHAR(60) NULL,  -- UPI transaction id, card last digits, bank ref
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
+  INDEX idx_payment_sale (sale_id)
+) ENGINE=InnoDB;
+
 CREATE TABLE sale_returns (
   id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
   return_no VARCHAR(30) NOT NULL UNIQUE,

@@ -6,6 +6,7 @@ import { Badge, Button, ErrorBox, Field, Modal, Pagination, Select, Table, Tabs,
 import ItemsEditor, { blankItem } from '../components/ItemsEditor.jsx';
 import { errMsg, fmtDate, fmtTime, money, qty, today } from '../utils/format';
 import { computeBill, lineAmount, lineDiscount, quoteLine } from '../utils/bill';
+import { usePayments } from '../components/Payments.jsx';
 
 const STATUSES = [{ id: 'completed', name: 'Completed' }, { id: 'cancelled', name: 'Cancelled' }];
 const TABS = [{ key: 'new', label: 'New Invoice' }, { key: 'list', label: 'Sales List' }, { key: 'returns', label: 'Returns' }];
@@ -339,6 +340,7 @@ function NewInvoice({ exchangeId, quoteId, onCancel }) {
   const balance = bill.total - creditAmount;
   const mrpTotal = lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * Math.max(Number(byId[l.product_id]?.mrp) || 0, Number(l.rate) || 0), 0);
   const saved = mrpTotal - bill.total;
+  const pay = usePayments(balance, !!credit); // what the customer pays: bill total less exchange credit
 
   const discValue = Number(form.discount_value) || 0;
   const isPercent = form.discount_type === 'percent';
@@ -363,11 +365,14 @@ function NewInvoice({ exchangeId, quoteId, onCancel }) {
   const save = async (e) => {
     e.preventDefault();
     if (discountError) return setError(discountError);
+    if (pay.error) return setError(pay.error);
     setError('');
     setSaving(true);
     try {
       try { localStorage.setItem('counterId', form.counter_id); } catch { /* ignore */ }
-      const res = await api.post('/sales', { ...form, items: lines.filter((l) => l.product_id), exchange_return_id: credit?.id, quotation_id: quote?.id });
+      const res = await api.post('/sales', {
+        ...form, items: lines.filter((l) => l.product_id), exchange_return_id: credit?.id, quotation_id: quote?.id, payments: pay.rows,
+      });
       navigate(`/sales/${res.data.data.id}/print`);
     } catch (err) {
       setError(errMsg(err, 'Save failed'));
@@ -474,6 +479,7 @@ function NewInvoice({ exchangeId, quoteId, onCancel }) {
           )}
           {saved > 0.5 && <div className="text-right text-xs font-medium text-green-700">Customer saves {money(saved)} on MRP</div>}
         </div>
+        <div className="ml-auto w-full max-w-xl">{pay.view}</div>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
           <Button disabled={saving}>{saving ? 'Saving...' : 'Save bill'}</Button>

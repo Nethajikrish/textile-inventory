@@ -130,6 +130,19 @@ CREATE TABLE sale_items (
 );
 CREATE INDEX idx_sale_items ON sale_items(sale_id);
 
+-- How the bill was paid; may be split (cash + UPI ...). Adds up to total_amount - exchange_credit.
+-- Bills from before payment methods existed have no rows ("Payment not recorded").
+-- Keep in step with MIGRATIONS[2] in db.py.
+CREATE TABLE sale_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','bank')),
+  amount REAL NOT NULL CHECK (amount > 0),
+  reference TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX idx_payment_sale ON sale_payments(sale_id);
+
 CREATE TABLE sale_returns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   return_no TEXT NOT NULL UNIQUE,
@@ -213,5 +226,6 @@ CREATE INDEX idx_ledger_product ON stock_ledger(product_id, created_at);
 
 CREATE TABLE settings (skey TEXT PRIMARY KEY, svalue TEXT);
 
+-- A new database starts at the latest version; older ones are upgraded by db.migrate() (MIGRATIONS in db.py).
 CREATE TABLE schema_version (version INTEGER NOT NULL);
-INSERT INTO schema_version (version) VALUES (1);
+INSERT INTO schema_version (version) VALUES (2);

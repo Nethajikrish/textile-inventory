@@ -3,7 +3,7 @@
 Prices include GST: the bill discount is shared across lines by value, then GST is backed out of
 each line at its product's rate and split equally into CGST and SGST. The total is rounded to the rupee."""
 from .db import rows
-from .util import HttpError, num, rnd
+from .util import HttpError, num, rnd, text
 
 
 def validated_bill_discount(body: dict) -> tuple[str, float]:
@@ -56,3 +56,38 @@ def compute_bill(lines: list[dict], discount_type: str, discount_value: float) -
         'gst': rnd(gst, 2), 'cgst': cgst, 'sgst': rnd(gst - cgst, 2),
         'round_off': rnd(total - net, 2), 'total': total,
     }
+
+
+# How a bill was paid. A bill may be split across modes (cash + UPI ...); exchange credit is not a payment.
+PAYMENT_MODES = ('cash', 'upi', 'card', 'bank')
+
+
+def validated_payments(payments) -> list[dict]:
+    """Checks the shape of payments: [{mode, amount, reference?}]. The total is checked by check_payments_total()."""
+    if not isinstance(payments, list):
+        raise HttpError('Enter how the bill was paid')
+    out = []
+    for p in payments:
+        p = p if isinstance(p, dict) else {}
+        if p.get('mode') not in PAYMENT_MODES:
+            raise HttpError('Choose a valid payment mode (Cash, UPI, Card or Bank transfer)')
+        amount = rnd(num(p.get('amount')), 2)
+        if amount <= 0:
+            raise HttpError('Each payment amount must be more than zero')
+        ref = text(p.get('reference'))
+        if len(ref) > 60:
+            raise HttpError('Payment reference is too long (60 characters at most)')
+        out.append({'mode': p['mode'], 'amount': amount, 'reference': ref or None})
+    return out
+
+
+def check_payments_total(payments: list[dict], due: float) -> None:
+    """The payments must add up exactly to what the customer owes: bill total less any exchange credit."""
+    due = rnd(max(0.0, due), 2)
+    paid = rnd(sum(p['amount'] for p in payments), 2)
+    if due == 0 and payments:
+        raise HttpError('Nothing is left to pay on this bill; remove the payments')
+    if paid < due - 0.005:
+        raise HttpError(f'Payments are short by {due - paid:,.2f}; {due:,.2f} is due')
+    if paid > due + 0.005:
+        raise HttpError(f'Payments are {paid - due:,.2f} more than the {due:,.2f} due')
