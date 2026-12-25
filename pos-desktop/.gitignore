@@ -1,0 +1,16 @@
+# Python server
+server/.venv/
+server/build/
+server/dist/
+server/*.spec
+__pycache__/
+.pytest_cache/
+
+# Flutter app (app/.gitignore covers the rest)
+app/build/
+
+# Built client package
+packages/
+
+# Obfuscation symbols (keep private, needed only to read crash reports)
+symbols/

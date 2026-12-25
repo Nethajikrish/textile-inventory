@@ -1,0 +1,6 @@
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # `if (mounted) setState(() { ... });` reads fine without extra braces.
+    curly_braces_in_flow_control_structures: false
