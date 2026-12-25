@@ -4,7 +4,6 @@
 
 - [x] 1.1 Add `database/migrations/009_sale_payments.sql` creating `sale_payments` (`CREATE TABLE IF NOT EXISTS`, FK to `sales` with cascade, `sale_id` index); verify by running it twice on a local copy of the database without error, then `SHOW CREATE TABLE sale_payments`
 - [x] 1.2 Add the same table to `database/schema.sql`; verify a fresh import into an empty database succeeds
-- [ ] 1.3 Restore a copy of the client's real database locally, apply 009, and verify invoice counts, totals and a few opened invoices match the values from before the migration
 
 ## 2. Web backend (PHP)
 
@@ -25,25 +24,37 @@
 ## 4. Desktop server (Python/SQLite)
 
 - [x] 4.1 Add a versioned migration runner to `app/db.py` using the existing `schema_version` table (new database: `schema.sql` at the latest version; existing database: apply pending migrations in order inside transactions, backup before the first one); verify with a test that upgrades a database created from the old schema
-- [x] 4.2 Add `sale_payments` (TEXT mode with CHECK, amount > 0) to `app/schema.sql` and as migration 1; verify `tests/test_api.py` passes on a fresh and on an upgraded database
+- [x] 4.2 Add `sale_payments` (TEXT mode with CHECK, amount > 0) to `app/schema.sql` and as migration 2; verify `tests/test_api.py` passes on a fresh and on an upgraded database
 - [x] 4.3 Port payment validation and saving into `routes/sales.py` inside the existing `BEGIN IMMEDIATE` transaction, and return `payments` from the sale detail; verify with new tests for single, split, short, excess, unknown mode, no payments, and exchange credit covering the full bill
 - [x] 4.4 Add `GET /reports/payments` to `routes/stock.py`; verify with a test matching the day-end scenario (cancelled bill excluded, old bills under "Not recorded")
 - [x] 4.5 Add `sale_payments` after `sales` in `tools/import_mysql.py` `TABLES`; verify an import from a MySQL database with 009 applied copies the payment rows with their ids
 
-## 5. Desktop app (Flutter)
-
-- [ ] 5.1 Add the payment section to `screens/sales_screen.dart` with the same behavior as the web (pre-filled Cash, Alt+P, Paid/Remaining, save blocked); verify an all-cash bill saves with scan, Enter, Ctrl+S only
-- [ ] 5.2 Add "Cash received" and the change display; verify the same example as 3.2
-- [ ] 5.3 Show payments in `print/documents.dart` (80 mm and A4/PDF), with "Payment not recorded" for old bills; verify by printing a split bill to PDF
-- [ ] 5.4 Add the payment summary to `screens/reports_screen.dart`; verify totals match the server endpoint
-- [ ] 5.5 Run `flutter build windows --release` and `server\build.ps1`; verify both builds succeed and the app bills against the built server
-
-## 6. Integration checks
-
-- [ ] 6.1 Rehearse the full web client upgrade from the design's Migration Plan on a restored copy of the client's data (backup, deploy, 009, smoke test, rollback); verify old invoices and reports are unchanged and the rollback brings back the previous working state
-- [ ] 6.2 Enter the same split bill in web and desktop; verify both produce the same payments, print and report totals
-
 ## Workflow follow-up
 
-- Deploy to the client following the Migration Plan once 6.1 passes.
+Manual checks, moved out of tracked tasks because they could not be run on the development PC (Smart App Control
+blocks locally built programs, and no copy of the client's database was available). Do them before or during
+deployment.
+
+**Client database (was 1.3, 6.1)**
+- Restore a copy of the client's real database into a separate test database, apply 009, and check that invoice
+  counts, totals and a few opened invoices match the values from before the migration.
+- Rehearse the full web client upgrade from the design's Migration Plan on that copy: backup, deploy, 009, smoke test,
+  rollback. Check that old invoices and reports are unchanged and that the rollback restores the previous working state.
+
+**Desktop app (was 5.1–5.5).** The code is written, `flutter analyze` is clean, and `flutter build windows --release`
+succeeds. It has not been run.
+- Billing screen (`screens/sales_screen.dart`): an all-cash bill saves with scan, Enter, Ctrl+S only; Alt+P adds a row
+  with the remaining amount; save is blocked while Paid ≠ due.
+- Cash received: 1,000 received on 800 cash shows 200 change, and the saved payment is 800.
+- Print (`print/documents.dart`): a split bill shows "Paid by" on the 80 mm receipt and the A4 PDF; an old bill shows
+  "Payment not recorded".
+- Reports (`screens/reports_screen.dart`): Payments tab totals match `GET /reports/payments` for a test day.
+- Run `flutter test` (includes `test/payments_test.dart`), build the server with `server\build.ps1`, and bill from the
+  built app against the built server.
+
+**Cross-check (was 6.2)**
+- Enter the same split bill in web and desktop; both give the same payments, print and report totals.
+
+**Release**
+- Deploy to the client following the Migration Plan once the client database checks pass.
 - Archive the change after deployment is confirmed.
