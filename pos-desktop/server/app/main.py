@@ -8,9 +8,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import backup
+from . import backup, licence
 from .config import CONFIG
-from .routes import auth, masters, parties, products, purchases, quotations, sales, stock, users
+from .routes import auth, licence as licence_routes, masters, parties, products, purchases, quotations, sales, stock, users
 from .security import admin
 from .util import HttpError, ok
 
@@ -18,13 +18,32 @@ VERSION = '1.0.0'
 log = logging.getLogger('api')
 
 app = FastAPI(title='Textile Inventory POS', version=VERSION, docs_url='/api/docs', openapi_url='/api/openapi.json')
-# The desktop app doesn't need CORS; this lets the same Flutter app also run in a browser. Auth is a Bearer
-# token (no cookies), so a foreign page can't ride on someone's session.
-app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
 
 
 def fail(message: str, status: int, errors=None) -> JSONResponse:
     return JSONResponse({'success': False, 'message': message, 'errors': errors}, status_code=status)
+
+
+# Requests that still work when the AMC has lapsed (read-only). Everything else that changes data is refused, so a
+# route added later is blocked by default instead of slipping through.
+READ_ONLY_ALLOWED = {('POST', '/api/login'), ('POST', '/api/me/password'), ('POST', '/api/backups'), ('POST', '/api/licence')}
+WRITE_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
+
+
+@app.middleware('http')
+async def amc_read_only(request: Request, call_next):
+    path = request.url.path.rstrip('/')
+    if request.method in WRITE_METHODS and path.startswith('/api/') and (request.method, path) not in READ_ONLY_ALLOWED:
+        s = licence.current()
+        if s.read_only:
+            return JSONResponse({'success': False, 'message': s.message, 'errors': None, 'licence_state': s.state}, status_code=402)
+    return await call_next(request)
+
+
+# The desktop app doesn't need CORS; this lets the same Flutter app also run in a browser. Auth is a Bearer
+# token (no cookies), so a foreign page can't ride on someone's session.
+# Added after the licence check so it is the outermost layer and the 402 replies get CORS headers too.
+app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
 
 
 @app.exception_handler(HttpError)
@@ -51,7 +70,7 @@ async def _server_error(_: Request, e: Exception):
 @app.get('/api/ping')
 def ping():
     """Lets the desktop app check that it has found the right server."""
-    return ok({'app': 'textile-inventory-pos', 'version': VERSION})
+    return ok({'app': 'textile-inventory-pos', 'version': VERSION, 'licence_state': licence.current().state})
 
 
 @app.get('/api/backups')
@@ -68,7 +87,7 @@ def backup_now(_=Depends(admin)):
     return ok({'file': f.name, 'folder': str(f.parent)}, f'Backup saved: {f.name}')
 
 
-for r in (auth, users, masters, parties, products, purchases, quotations, sales, stock):
+for r in (auth, licence_routes, users, masters, parties, products, purchases, quotations, sales, stock):
     app.include_router(r.router, prefix='/api')
 
 app.mount('/uploads', StaticFiles(directory=f"{CONFIG['data_dir']}/uploads"), name='uploads')

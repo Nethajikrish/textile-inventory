@@ -13,6 +13,7 @@ class Session extends ChangeNotifier {
     final u = prefs.getString('user');
     if (u != null && api.token != null) user = jsonDecode(u) as Map<String, dynamic>;
     api.onUnauthorized = () => logout();
+    api.onReadOnly = () => refreshLicence();
   }
 
   final SharedPreferences prefs;
@@ -21,11 +22,17 @@ class Session extends ChangeNotifier {
   Map<String, dynamic> company = {'company_name': 'Textile Inventory'};
   int lowCount = 0;
 
+  /// AMC licence status from GET /licence: state (trial, active, expiring, grace, read_only), days_left, message,
+  /// valid_until, gstin, shop, key_id, licensed.
+  Map<String, dynamic>? licence;
+
   bool get hasServer => api.baseUrl.isNotEmpty;
   bool get loggedIn => user != null;
   String get role => s(user?['role']);
   bool get canWrite => role == 'Admin' || role == 'Manager';
   bool get isAdmin => role == 'Admin';
+  String get licenceState => s(licence?['state']);
+  bool get licensed => licence?['licensed'] == true;
   String get companyName => s(company['company_name']).isEmpty ? 'Textile Inventory' : s(company['company_name']);
 
   /// Normalises "192.168.1.10" / "192.168.1.10:8765" / "http://..." into a base URL.
@@ -51,12 +58,14 @@ class Session extends ChangeNotifier {
     await prefs.setString('user', jsonEncode(user));
     await loadCompany();
     await refreshLow();
+    await refreshLicence();
     notifyListeners();
   }
 
   Future<void> logout() async {
     api.token = null;
     user = null;
+    licence = null;
     await prefs.remove('token');
     await prefs.remove('user');
     notifyListeners();
@@ -84,6 +93,18 @@ class Session extends ChangeNotifier {
         notifyListeners();
       }
     } catch (_) {}
+  }
+
+  Future<void> refreshLicence() async {
+    if (!loggedIn) return;
+    try {
+      setLicence(Map<String, dynamic>.from(await api.get('/licence')));
+    } catch (_) {}
+  }
+
+  void setLicence(Map<String, dynamic> l) {
+    licence = l;
+    notifyListeners();
   }
 
   // Per-PC preferences

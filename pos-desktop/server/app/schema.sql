@@ -226,6 +226,15 @@ CREATE INDEX idx_ledger_product ON stock_ledger(product_id, created_at);
 
 CREATE TABLE settings (skey TEXT PRIMARY KEY, svalue TEXT);
 
+-- AMC licence (one row): the installed activation key, the trial start and the latest date seen (clock check).
+CREATE TABLE licence (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  key TEXT,
+  first_start TEXT NOT NULL,
+  last_seen TEXT NOT NULL
+);
+INSERT INTO licence (id, first_start, last_seen) VALUES (1, date('now','localtime'), date('now','localtime'));
+
 -- A new database starts at the latest version; older ones are upgraded by db.migrate() (MIGRATIONS in db.py).
 CREATE TABLE schema_version (version INTEGER NOT NULL);
-INSERT INTO schema_version (version) VALUES (2);
+INSERT INTO schema_version (version) VALUES (3);

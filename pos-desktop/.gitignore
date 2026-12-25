@@ -14,3 +14,8 @@ packages/
 
 # Obfuscation symbols (keep private, needed only to read crash reports)
 symbols/
+
+# Vendor licence tool: the signing key and the log of issued keys never go into git
+vendor-tools/private.pem
+vendor-tools/*.pem
+vendor-tools/issued_keys.csv

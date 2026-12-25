@@ -4,6 +4,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends
 
+from .. import licence
 from ..db import get_db, insert, rows, val
 from ..security import admin, hash_password
 from ..util import GSTIN_RE, PHONE_RE, HttpError, ok, text, to_int, valid_email
@@ -47,6 +48,11 @@ def update_settings(body: dict = Depends(json_body), _=Depends(admin), conn=Depe
         errors['barcode_prefix'] = 'Barcode prefix: up to 6 letters/digits'
     if errors:
         raise HttpError('. '.join(errors.values()), 422, errors)
+    stored_gstin = (val(conn, "SELECT svalue FROM settings WHERE skey = 'gstin'") or '').upper()
+    if d['gstin'] != stored_gstin and licence.current(conn).licensed:
+        msg = ('The GSTIN is locked while an activation key is installed. To change it, ask your vendor for a key for the new '
+               'GSTIN and enter both under Settings, Licence.')
+        raise HttpError(msg, 422, {'gstin': msg})
     conn.executemany('INSERT INTO settings (skey, svalue) VALUES (?, ?) ON CONFLICT(skey) DO UPDATE SET svalue = excluded.svalue', list(d.items()))
     return ok(all_settings(conn), 'Company details saved')
 

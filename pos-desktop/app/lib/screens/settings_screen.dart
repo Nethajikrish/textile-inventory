@@ -4,7 +4,7 @@ import '../core/format.dart';
 import '../widgets/common.dart';
 import 'connect_screen.dart';
 
-/// Company details (printed on bills), barcode prefix, backups and this PC's server address. Admin only.
+/// Company details (printed on bills), barcode prefix, AMC licence, backups and this PC's server address. Admin only.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
   @override
@@ -31,6 +31,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _saving = false;
   List _backups = [];
   bool _backingUp = false;
+  final _key = TextEditingController();
+  final _newGstin = TextEditingController();
+  String? _keyError;
+  bool _activating = false;
 
   @override
   void initState() {
@@ -39,6 +43,99 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) setState(() => _c.forEach((k, c) => c.text = s(d[k])));
     });
     _loadBackups();
+    context.session.refreshLicence();
+  }
+
+  @override
+  void dispose() {
+    for (final c in [..._c.values, _key, _newGstin]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _activate() async {
+    setState(() {
+      _activating = true;
+      _keyError = null;
+    });
+    try {
+      final r = await context.api.postFull('/licence', {'key': _key.text, if (_newGstin.text.trim().isNotEmpty) 'gstin': _newGstin.text.trim()});
+      if (!mounted) return;
+      final session = context.session;
+      session.setLicence(Map<String, dynamic>.from(r['data']));
+      _key.clear();
+      _newGstin.clear();
+      final d = await context.api.get('/settings'); // the GSTIN may have changed with the key
+      if (!mounted) return;
+      setState(() => _c['gstin']!.text = s(d['gstin']));
+      session.setCompany(Map<String, dynamic>.from(d));
+      toast(context, s(r['message']));
+    } catch (e) {
+      if (mounted) setState(() => _keyError = errText(e));
+    } finally {
+      if (mounted) setState(() => _activating = false);
+    }
+  }
+
+  Widget _licencePanel() {
+    final session = SessionScope.of(context);
+    final l = session.licence ?? const {};
+    final state = s(l['state']);
+    const names = {'trial': 'Trial', 'active': 'Active', 'expiring': 'Expiring soon', 'grace': 'Expired (grace period)', 'read_only': 'Read-only'};
+    final colour = switch (state) {
+      'active' => Colors.green.shade700,
+      'trial' || 'expiring' => Colors.orange.shade800,
+      _ => Colors.red.shade700,
+    };
+    return Panel(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Text('Licence (AMC)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+          const Spacer(),
+          if (state.isNotEmpty) Text(names[state] ?? state, style: TextStyle(color: colour, fontWeight: FontWeight.w600)),
+        ]),
+        const SizedBox(height: 6),
+        if (state.isNotEmpty) Text(s(l['message'])),
+        if (session.licensed) ...[
+          const SizedBox(height: 8),
+          Text('Valid until: ${fmtDate(l['valid_until'])}'),
+          Text('Licensed GSTIN: ${s(l['gstin'])}'),
+          if (s(l['shop']).isNotEmpty) Text('Licensed to: ${s(l['shop'])}'),
+          Text('Key id: ${s(l['key_id'])}', style: const TextStyle(color: Colors.black54, fontSize: 12)),
+        ],
+        const SizedBox(height: 12),
+        ErrorBanner(_keyError),
+        field('Paste activation key', _key, width: 428, maxLines: 3, hint: 'TXL1....'),
+        const SizedBox(height: 10),
+        field('New GSTIN (only if the GSTIN has changed)', _newGstin, width: 428),
+        const SizedBox(height: 10),
+        FilledButton(onPressed: _activating ? null : _activate, child: Text(_activating ? 'Activating...' : 'Activate')),
+        const SizedBox(height: 6),
+        const Text('Keys come from your vendor and work offline. A renewal key takes effect at once.',
+            style: TextStyle(color: Colors.black54, fontSize: 12)),
+      ]),
+    );
+  }
+
+  /// GSTIN cannot be edited while a key is installed: the key is issued for it.
+  Widget _gstinField() {
+    final locked = SessionScope.of(context).licensed;
+    return SizedBox(
+      width: 282,
+      child: TextField(
+        controller: _c['gstin'],
+        readOnly: locked,
+        decoration: InputDecoration(
+          labelText: _fields['gstin'],
+          isDense: true,
+          helperText: locked ? 'Locked by the licence. For a new GSTIN, ask your vendor for a new key.' : null,
+          helperMaxLines: 2,
+          suffixIcon: locked ? const Icon(Icons.lock_outline, size: 16) : null,
+          fillColor: locked ? Colors.grey.shade100 : null,
+        ),
+      ),
+    );
   }
 
   Future<void> _loadBackups() async {
@@ -92,7 +189,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 12),
               ErrorBanner(_error),
               Wrap(spacing: 12, runSpacing: 14, children: [
-                for (final e in _fields.entries) field(e.value, _c[e.key]!, width: e.key == 'company_name' || e.key == 'street' ? 576 : 282),
+                for (final e in _fields.entries)
+                  e.key == 'gstin' ? _gstinField() : field(e.value, _c[e.key]!, width: e.key == 'company_name' || e.key == 'street' ? 576 : 282),
               ]),
               const SizedBox(height: 16),
               FilledButton(onPressed: _saving ? null : _save, child: Text(_saving ? 'Saving...' : 'Save')),
@@ -102,6 +200,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SizedBox(
           width: 460,
           child: Column(children: [
+            _licencePanel(),
+            const SizedBox(height: 16),
             Panel(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [

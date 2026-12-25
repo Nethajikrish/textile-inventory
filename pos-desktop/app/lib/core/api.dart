@@ -24,6 +24,9 @@ class Api {
   /// Called on 401 (expired token or disabled account) for anything but /login.
   void Function()? onUnauthorized;
 
+  /// Called on 402: the AMC has lapsed and the server refused a change (read-only).
+  void Function()? onReadOnly;
+
   Uri _uri(String path, [Map<String, dynamic>? query]) {
     final q = <String, String>{};
     query?.forEach((k, v) {
@@ -84,6 +87,7 @@ class Api {
     }
     if (res.statusCode >= 400 || body['success'] != true) {
       if (res.statusCode == 401 && path != '/login') onUnauthorized?.call();
+      if (res.statusCode == 402) onReadOnly?.call();
       throw ApiException((body['message'] ?? 'Something went wrong').toString(), res.statusCode);
     }
     return body;

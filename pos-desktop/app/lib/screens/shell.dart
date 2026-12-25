@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../core/format.dart';
 import '../widgets/common.dart';
 import 'dashboard_screen.dart';
 import 'masters_screen.dart';
@@ -55,6 +58,21 @@ class _ShellState extends State<Shell> {
   String _page = 'sales';
   Map<String, dynamic> _args = const {};
   int _visit = 0; // forces a fresh page when re-opened with new args
+  Timer? _licenceTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    final session = context.session;
+    session.refreshLicence(); // also covers a saved login, which skips Session.login()
+    _licenceTimer = Timer.periodic(const Duration(minutes: 15), (_) => session.refreshLicence());
+  }
+
+  @override
+  void dispose() {
+    _licenceTimer?.cancel();
+    super.dispose();
+  }
 
   void _go(String page, [Map<String, dynamic> args = const {}]) {
     setState(() {
@@ -151,11 +169,39 @@ class _ShellState extends State<Shell> {
                   TextButton(onPressed: () => session.logout(), child: const Text('Logout')),
                 ]),
               ),
+              LicenceBanner(onRenew: session.isAdmin && _page != 'settings' ? () => _go('settings') : null),
               Expanded(child: Padding(padding: const EdgeInsets.all(20), child: _body())),
             ]),
           ),
         ]),
       ),
+    );
+  }
+}
+
+/// AMC status strip under the title bar, for every user: amber during the trial and the last 30 days, red in the
+/// grace period and when read-only. Nothing while the licence is active.
+class LicenceBanner extends StatelessWidget {
+  const LicenceBanner({super.key, this.onRenew});
+  final VoidCallback? onRenew;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = SessionScope.of(context);
+    final state = session.licenceState;
+    if (!const ['trial', 'expiring', 'grace', 'read_only'].contains(state)) return const SizedBox.shrink();
+    final red = state == 'grace' || state == 'read_only';
+    final fg = red ? Colors.red.shade900 : Colors.orange.shade900;
+    return Container(
+      width: double.infinity,
+      color: red ? Colors.red.shade50 : Colors.amber.shade50,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      child: Row(children: [
+        Icon(red ? Icons.lock_outline : Icons.info_outline, size: 18, color: fg),
+        const SizedBox(width: 10),
+        Expanded(child: Text(s(session.licence?['message']), style: TextStyle(color: fg, fontWeight: FontWeight.w500))),
+        if (onRenew != null) TextButton(onPressed: onRenew, child: const Text('Enter activation key')),
+      ]),
     );
   }
 }

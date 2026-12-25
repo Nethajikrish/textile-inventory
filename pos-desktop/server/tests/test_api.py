@@ -8,7 +8,7 @@ os.environ['TEXTILE_POS_DATA'] = tempfile.mkdtemp(prefix='textile-pos-test-')
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import backup, db  # noqa: E402
+from app import backup, db, licence  # noqa: E402
 from app.main import app  # noqa: E402
 
 db.initialise()
@@ -244,7 +244,9 @@ def test_schema_upgrade_from_version_1(tmp_path):
     old_schema = db.SCHEMA.read_text(encoding='utf-8')
     start = old_schema.index('-- How the bill was paid')
     end = old_schema.index('CREATE TABLE sale_returns')
-    old_schema = (old_schema[:start] + old_schema[end:]).replace('VALUES (2);', 'VALUES (1);')
+    old_schema = old_schema[:start] + old_schema[end:]
+    old_schema = old_schema[:old_schema.index('-- AMC licence')] + old_schema[old_schema.index('-- A new database starts'):]
+    old_schema = old_schema.replace(f'VALUES ({db.LATEST_VERSION});', 'VALUES (1);')
     path = tmp_path / 'old.db'
     c = db.connect(path)
     c.executescript(old_schema)
@@ -254,7 +256,7 @@ def test_schema_upgrade_from_version_1(tmp_path):
 
     assert db.initialise(path) is False
     c = db.connect(path)
-    assert db.schema_version(c) == db.LATEST_VERSION == 2
+    assert db.schema_version(c) == db.LATEST_VERSION == 3
     assert db.val(c, "SELECT total_amount FROM sales WHERE invoice_no = 'INV-OLD-1'") == 1234
     assert db.val(c, 'SELECT COUNT(*) FROM sale_payments') == 0
     with pytest.raises(Exception):  # the CHECK constraints came with the table
@@ -268,18 +270,172 @@ def test_upgrade_backs_up_live_database_first(tmp_path, monkeypatch):
     db.initialise(path)
     c = db.connect(path)
     c.execute('DROP TABLE sale_payments')
+    c.execute('DROP TABLE licence')
     c.execute('UPDATE schema_version SET version = 1')
     monkeypatch.setattr(db, 'DB_PATH', path)  # pretend this is the server's own database
     monkeypatch.setattr(backup, 'DB_PATH', path)
     made = []
     real = backup.make_backup
     monkeypatch.setattr(backup, 'make_backup', lambda: made.append(real()) or made[-1])
-    assert db.migrate(c, path) == [2]
+    assert db.migrate(c, path) == [2, 3]
     assert len(made) == 1 and made[0].exists()
-    assert db.schema_version(c) == 2
+    assert db.schema_version(c) == 3
 
 
 def test_new_database_is_latest_version(tmp_path):
     path = tmp_path / 'new.db'
     assert db.initialise(path) is True
-    assert db.schema_version(db.connect(path)) == db.LATEST_VERSION
+    c = db.connect(path)
+    assert db.schema_version(c) == db.LATEST_VERSION
+    # a new installation starts its trial today
+    assert db.row(c, 'SELECT key, first_start, last_seen FROM licence') == {'key': None, 'first_start': TODAY, 'last_seen': TODAY}
+
+
+def test_upgrade_from_version_2_starts_trial(tmp_path):
+    path = tmp_path / 'v2.db'
+    db.initialise(path)
+    c = db.connect(path)
+    c.execute('DROP TABLE licence')
+    c.execute('UPDATE schema_version SET version = 2')
+    c.execute("INSERT INTO sales (invoice_no, sale_date, total_amount) VALUES ('INV-V2-1', '2026-06-01', 99)")
+    c.close()
+    assert db.initialise(path) is False
+    c = db.connect(path)
+    assert db.schema_version(c) == 3
+    assert db.row(c, 'SELECT key, first_start, last_seen FROM licence') == {'key': None, 'first_start': TODAY, 'last_seen': TODAY}
+    assert db.val(c, "SELECT total_amount FROM sales WHERE invoice_no = 'INV-V2-1'") == 99
+
+
+# ---- AMC licence ----
+
+@pytest.fixture
+def vendor(monkeypatch):
+    """A throwaway vendor key pair; the server is made to trust it. Resets the licence and GSTIN afterwards."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    priv = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(licence, 'PUBLIC_KEY', licence._b64(priv.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)))
+
+    def issue(gstin=GSTIN, until=None, signer=priv):
+        until = until or date.today() + timedelta(days=200)
+        return licence.encode({'v': 1, 'gstin': gstin, 'shop': 'Sri Textiles', 'issued': TODAY,
+                               'valid_until': until.isoformat(), 'max_counters': None, 'key_id': 'K-TEST-0001'}, signer)
+    yield issue
+    set_licence(key=None, first_start=TODAY, last_seen=TODAY)
+    with db.tx(c := db.connect()):
+        c.execute("UPDATE settings SET svalue = '' WHERE skey = 'gstin'")
+    licence.clear_cache()
+
+
+GSTIN = '33ABCDE1234F1Z5'
+
+
+def set_licence(**cols):
+    with db.tx(c := db.connect()):
+        for k, v in cols.items():
+            c.execute(f'UPDATE licence SET {k} = ? WHERE id = 1', (v,))
+    licence.clear_cache()
+
+
+def set_gstin(token, gstin):
+    s = call('GET', '/settings')['data']
+    return call('PUT', '/settings', token, json={**s, 'gstin': gstin})
+
+
+def quick_bill(token, pid, expect=201):
+    return call('POST', '/sales', token, expect, json={'sale_date': TODAY, 'items': [{'product_id': pid, 'qty': 1, 'rate': 100}],
+                                                      'payments': [{'mode': 'cash', 'amount': 100}]})
+
+
+def test_read_only_blocks_changes_but_not_records(admin, vendor):
+    pid = make_product(admin, 'LIC-RO', 100, opening=20)
+    sale = quick_bill(admin, pid)['data']
+    assert call('GET', '/licence', admin)['data']['state'] == 'trial'
+    set_licence(first_start=(date.today() - timedelta(days=20)).isoformat())  # trial over
+
+    r = quick_bill(admin, pid, 402)
+    assert 'trial has ended' in r['message'] and r['licence_state'] == 'read_only'
+    call('POST', '/purchases', admin, 402, json={})
+    call('PUT', f'/products/{pid}', admin, 402, json={})
+    call('POST', '/stock/adjust', admin, 402, json={})
+    call('PUT', '/settings', admin, 402, json={})
+    assert call('GET', f'/products/{pid}', admin)['data']['stock_qty'] == 19  # nothing changed
+
+    # still allowed
+    token = call('POST', '/login', json={'email': 'admin@textile.local', 'password': 'Admin@123'})['data']['token']
+    call('POST', '/me/password', token, 422, json={'current_password': 'nope', 'new_password': 'whatever123'})  # reaches the route
+    call('POST', '/backups', admin)
+    call('POST', '/licence', admin, 422, json={'key': 'garbage'})
+    assert call('GET', f"/sales/{sale['id']}", admin)['data']['invoice_no'] == sale['invoice_no']  # view / print
+    call('GET', '/products', admin)
+    call('GET', f'/reports/payments?from={TODAY}&to={TODAY}', admin)
+    call('GET', '/backups', admin)
+    assert call('GET', '/ping')['data']['licence_state'] == 'read_only'
+
+
+def test_install_key(admin, staff, vendor):
+    key = vendor()
+    assert call('POST', '/licence', admin, 422, json={'key': key})['message'].startswith('Enter the shop GSTIN in Company Settings')
+    set_gstin(admin, '33abcdf1234f1z5')
+    r = call('POST', '/licence', admin, 422, json={'key': key})['message']
+    assert '33ABCDE1234F1Z5' in r and '33ABCDF1234F1Z5' in r  # names both GSTINs
+    set_gstin(admin, GSTIN)
+
+    call('POST', '/licence', staff, 403, json={'key': key})
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    call('POST', '/licence', admin, 422, json={'key': vendor(signer=Ed25519PrivateKey.generate())})  # signed by someone else
+    prefix, body, sig = key.split('.')
+    call('POST', '/licence', admin, 422, json={'key': f'{prefix}.{body[:-2]}xy.{sig}'})  # altered
+    assert call('GET', '/licence', admin)['data']['state'] == 'trial'  # unchanged by the rejected keys
+
+    until = date.today() + timedelta(days=200)
+    d = call('POST', '/licence', admin, json={'key': key[:50] + '\n' + key[50:]})['data']  # pasted with a line break
+    assert (d['state'], d['valid_until'], d['key_id'], d['licensed']) == ('active', until.isoformat(), 'K-TEST-0001', True)
+    assert call('GET', '/licence', staff)['data']['state'] == 'active'  # any user can see it
+
+    older = vendor(until=until - timedelta(days=1))
+    assert 'earlier than the current licence' in call('POST', '/licence', admin, 422, json={'key': older})['message']
+    assert call('GET', '/licence', admin)['data']['valid_until'] == until.isoformat()
+
+
+def test_renewal_while_read_only_restores_billing(admin, vendor):
+    pid = make_product(admin, 'LIC-RN', 100, opening=20)
+    set_gstin(admin, GSTIN)
+    lapsed = date.today() - timedelta(days=20)
+    d = call('POST', '/licence', admin, json={'key': vendor(until=lapsed)})['data']
+    assert d['state'] == 'read_only'
+    quick_bill(admin, pid, 402)
+    d = call('POST', '/licence', admin, json={'key': vendor(until=licence.one_year(lapsed + timedelta(days=1)))})['data']
+    assert d['state'] == 'active'
+    quick_bill(admin, pid)  # at once, no restart
+
+
+def test_expiring_and_grace_still_bill(admin, vendor):
+    pid = make_product(admin, 'LIC-EG', 100, opening=20)
+    set_gstin(admin, GSTIN)
+    d = call('POST', '/licence', admin, json={'key': vendor(until=date.today() + timedelta(days=12))})['data']
+    assert d['state'] == 'expiring' and d['days_left'] == 12 and 'in 12 days' in d['message']
+    quick_bill(admin, pid)
+    set_licence(key=vendor(until=date.today() - timedelta(days=5)))
+    assert call('GET', '/licence', admin)['data']['state'] == 'grace'
+    quick_bill(admin, pid)
+
+
+def test_gstin_locked_while_licensed(admin, vendor):
+    set_gstin(admin, GSTIN)
+    until = date.today() + timedelta(days=200)
+    call('POST', '/licence', admin, json={'key': vendor(until=until)})
+    s = call('GET', '/settings')['data']
+    r = call('PUT', '/settings', admin, 422, json={**s, 'gstin': '33ABCDF1234F1Z5', 'phone': '9876500000'})
+    assert 'GSTIN is locked' in r['message']
+    after = call('GET', '/settings')['data']
+    assert after['gstin'] == GSTIN and after['phone'] == s['phone']  # nothing in that request was saved
+    assert call('PUT', '/settings', admin, json={**s, 'phone': '9876500000'})['data']['phone'] == '9876500000'
+
+    # GSTIN change: the vendor issues a key for the new GSTIN with the same expiry; installed together with it
+    new = '33ABCDF1234F1Z5'
+    call('POST', '/licence', admin, 422, json={'key': vendor(gstin=new, until=until)})  # without the new GSTIN
+    d = call('POST', '/licence', admin, json={'key': vendor(gstin=new, until=until), 'gstin': new.lower()})['data']
+    assert d['gstin'] == new and d['valid_until'] == until.isoformat() and d['state'] == 'active'
+    assert call('GET', '/settings')['data']['gstin'] == new

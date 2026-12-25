@@ -81,6 +81,16 @@ MIGRATIONS: dict[int, list[str]] = {
            )""",
         'CREATE INDEX IF NOT EXISTS idx_payment_sale ON sale_payments(sale_id)',
     ],
+    # 3: AMC licence; an upgraded database starts its 15-day trial on the upgrade day
+    3: [
+        """CREATE TABLE IF NOT EXISTS licence (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             key TEXT,
+             first_start TEXT NOT NULL,
+             last_seen TEXT NOT NULL
+           )""",
+        "INSERT OR IGNORE INTO licence (id, first_start, last_seen) VALUES (1, date('now','localtime'), date('now','localtime'))",
+    ],
 }
 LATEST_VERSION = max(MIGRATIONS)
 
